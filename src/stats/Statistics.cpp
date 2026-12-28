@@ -104,3 +104,4 @@ std::vector<std::string> Statistics::logs() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return logs_;
 }
+

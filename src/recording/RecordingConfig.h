@@ -10,3 +10,4 @@ struct RecordingConfig {
     bool toggle_hotkey_enabled = true;
     int toggle_key = 0x76; // F7
 };
+

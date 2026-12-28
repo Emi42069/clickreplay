@@ -13,12 +13,33 @@
 #include <algorithm>
 
 Recorder::Recorder(Dataset& dataset, Input& input, Statistics& statistics)
-    : dataset_(dataset), input_(input), statistics_(statistics) {
-    input_.set_mouse_down_callback([this]() { on_mouse_down(); });
+    : dataset_(&dataset), input_(input), statistics_(statistics) {
+    // Callbacks are registered via set_right_click_mode(), called by AppState
+    // after both recorders are constructed. Registering here would get
+    // overwritten by recorder_right's constructor.
 }
 
 Recorder::~Recorder() {
     input_.set_mouse_down_callback({});
+    input_.set_mouse_up_callback({});
+    input_.set_right_mouse_down_callback({});
+    input_.set_right_mouse_up_callback({});
+}
+
+void Recorder::set_right_click_mode(bool right_click) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    right_click_mode_ = right_click;
+    if (right_click) {
+        input_.set_mouse_down_callback({});
+        input_.set_mouse_up_callback({});
+        input_.set_right_mouse_down_callback([this]() { on_mouse_down(); });
+        input_.set_right_mouse_up_callback([this]() { on_mouse_up(); });
+    } else {
+        input_.set_right_mouse_down_callback({});
+        input_.set_right_mouse_up_callback({});
+        input_.set_mouse_down_callback([this]() { on_mouse_down(); });
+        input_.set_mouse_up_callback([this]() { on_mouse_up(); });
+    }
 }
 
 void Recorder::start() {
@@ -27,7 +48,7 @@ void Recorder::start() {
         return;
     }
 
-    dataset_.clear();
+    dataset_->clear();
     statistics_.reset();
 
     status_ = RecordingStatus::recording;
@@ -36,8 +57,12 @@ void Recorder::start() {
     cps_ = 0.0;
     started_at_ = Clock::now();
     last_click_at_ = TimePoint{};
+    current_down_at_ = TimePoint{};
+    have_pending_hold_ = false;
 
-    statistics_.log("Recording started. Click the left mouse button to build a dataset.");
+    statistics_.log(right_click_mode_
+        ? "Recording started. Click the RIGHT mouse button to build a dataset."
+        : "Recording started. Click the left mouse button to build a dataset.");
 }
 
 void Recorder::stop() {
@@ -56,7 +81,7 @@ RecordingSnapshot Recorder::snapshot() const {
     RecordingSnapshot snapshot;
     snapshot.status = status_;
     snapshot.click_count = click_count_;
-    snapshot.interval_count = dataset_.size();
+    snapshot.interval_count = dataset_->size();
     snapshot.last_interval_ms = last_interval_ms_;
     snapshot.cps = cps_;
 
@@ -81,16 +106,31 @@ void Recorder::on_mouse_down() {
 
     if (last_click_at_ != TimePoint{}) {
         const long long interval = std::max(1LL, elapsed_ms(last_click_at_, now));
-        dataset_.append_interval(interval);
+        dataset_->append_interval(interval);
         statistics_.push_interval(static_cast<float>(interval));
         last_interval_ms_ = interval;
         cps_ = statistics_.recent_cps();
         statistics_.set_actual_cps(cps_);
+        have_pending_hold_ = true;
     }
 
     last_click_at_ = now;
+    current_down_at_ = now;
+}
+
+void Recorder::on_mouse_up() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (status_ != RecordingStatus::recording || !have_pending_hold_) {
+        return;
+    }
+
+    const TimePoint now = Clock::now();
+    const long long hold = std::max(1LL, elapsed_ms(current_down_at_, now));
+    dataset_->set_last_hold_ms(static_cast<long>(hold));
+    have_pending_hold_ = false;
 }
 
 long long Recorder::elapsed_ms(TimePoint from, TimePoint to) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
 }
+

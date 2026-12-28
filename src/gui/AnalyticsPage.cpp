@@ -25,53 +25,55 @@ void draw_graph(const char* label,
     }
 
     float max_value = 1.0f;
-    for (const float value : values) {
-        max_value = std::max(max_value, value);
-    }
+    for (const float value : values) max_value = std::max(max_value, value);
 
-    ImGui::PlotLines(id,
-                     values.data(),
-                     static_cast<int>(values.size()),
-                     0,
-                     nullptr,
-                     0.0f,
-                     max_value * padding,
-                     ImVec2(-1, 220));
+    ImGui::PlotLines(id, values.data(), static_cast<int>(values.size()),
+                     0, nullptr, 0.0f, max_value * padding, ImVec2(-1, 180));
+}
+
+void draw_analytics_panel(Dataset& ds, Statistics& stats,
+                           const char* cps_id, const char* interval_id) {
+    const std::vector<float> intervals = stats.interval_history();
+    const std::vector<float> cps       = stats.cps_history();
+
+    ImGui::Text("Dataset CPS: %.2f", ds.cps());
+    ImGui::Text("Target CPS: %.2f",  stats.target_cps());
+    ImGui::Text("Actual CPS: %.2f",  stats.actual_cps());
+    ImGui::Spacing();
+
+    draw_graph("CPS",                      cps_id,      cps,       1.10f);
+    ImGui::Spacing();
+    draw_graph("ACTUAL INTERVAL (ms)", interval_id, intervals, 1.05f);
+
+    double avg = 0.0;
+    for (const float v : intervals) avg += v;
+    if (!intervals.empty()) avg /= intervals.size();
+    const double avg_cps = avg > 0.0 ? 1000.0 / avg : 0.0;
+
+    ImGui::Text("Actual average DOWN-to-DOWN: %.2f ms", avg);
+    ImGui::Text("Actual average CPS: %.2f", avg_cps);
 }
 }
 
 void draw_analytics_page(AppState& app) {
-    const std::vector<float> intervals = app.statistics.interval_history();
-    const std::vector<float> cps = app.statistics.cps_history();
-
     ImGui::Text("Analytics");
     ImGui::SameLine();
     ImGui::TextDisabled("/ replay statistics");
     ImGui::Separator();
     ImGui::Spacing();
 
-    ImGui::Text("Dataset CPS: %.2f", app.dataset.cps());
-    ImGui::Text("Target CPS: %.2f", app.statistics.target_cps());
-    ImGui::Text("Actual CPS: %.2f", app.statistics.actual_cps());
-    ImGui::Spacing();
-
-    draw_graph("CPS", "##cps_graph", cps, 1.10f);
-    ImGui::Spacing();
-    draw_graph("ACTUAL INTERVAL (ms)", "##interval_graph", intervals, 1.05f);
-
-    double average_interval = 0.0;
-    for (const float value : intervals) {
-        average_interval += value;
+    if (ImGui::BeginTabBar("AnalyticsTabs")) {
+        if (ImGui::BeginTabItem("LMB")) {
+            draw_analytics_panel(app.dataset, app.statistics,
+                                 "##cps_l", "##interval_l");
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("RMB")) {
+            draw_analytics_panel(app.dataset_right, app.statistics_right,
+                                 "##cps_r", "##interval_r");
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
-
-    if (!intervals.empty()) {
-        average_interval /= intervals.size();
-    }
-
-    const double average_cps = average_interval > 0.0
-        ? 1000.0 / average_interval
-        : 0.0;
-
-    ImGui::Text("Actual average DOWN-to-DOWN: %.2f ms", average_interval);
-    ImGui::Text("Actual average CPS: %.2f", average_cps);
 }
+

@@ -19,25 +19,32 @@ Input::~Input() {
 }
 
 bool Input::install_mouse_hook() {
-    if (mouse_hook_) {
+    if (raw_thread_.joinable()) {
         return true;
     }
 
     g_input = this;
-    mouse_hook_ = SetWindowsHookExW(WH_MOUSE_LL, mouse_proc, nullptr, 0);
-    if (!mouse_hook_) {
+    std::promise<bool> ready;
+    std::future<bool> ready_future = ready.get_future();
+    raw_thread_ = std::thread([this, &ready]() { raw_thread(ready); });
+
+    if (!ready_future.get()) {
+        raw_thread_.join();
         g_input = nullptr;
         return false;
     }
-
     return true;
 }
 
 void Input::uninstall_mouse_hook() {
-    if (mouse_hook_) {
-        UnhookWindowsHookEx(mouse_hook_);
-        mouse_hook_ = nullptr;
+    if (raw_thread_.joinable()) {
+        const DWORD tid = raw_thread_id_.load();
+        if (tid) PostThreadMessageW(tid, WM_QUIT, 0, 0);
+        raw_thread_.join();
     }
+    raw_thread_id_ = 0;
+    left_button_down_ = false;
+    right_button_down_ = false;
 
     if (g_input == this) {
         g_input = nullptr;
@@ -46,6 +53,20 @@ void Input::uninstall_mouse_hook() {
 
 bool Input::mouse_held() const {
     return left_button_down_.load(std::memory_order_relaxed);
+}
+
+bool Input::right_mouse_held() const {
+    return right_button_down_.load(std::memory_order_relaxed);
+}
+
+void Input::set_right_mouse_down_callback(std::function<void()> callback) {
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    right_mouse_down_callback_ = std::move(callback);
+}
+
+void Input::set_right_mouse_up_callback(std::function<void()> callback) {
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    right_mouse_up_callback_ = std::move(callback);
 }
 
 bool Input::key_down(int vk) const {
@@ -62,6 +83,11 @@ bool Input::key_just_pressed(int vk, bool& was_down) const {
 void Input::set_mouse_down_callback(std::function<void()> callback) {
     std::lock_guard<std::mutex> lock(callback_mutex_);
     mouse_down_callback_ = std::move(callback);
+}
+
+void Input::set_mouse_up_callback(std::function<void()> callback) {
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    mouse_up_callback_ = std::move(callback);
 }
 
 const char* Input::key_name(int vk) {
@@ -113,30 +139,77 @@ const char* Input::key_name(int vk) {
     return "UNKNOWN";
 }
 
-LRESULT CALLBACK Input::mouse_proc(int n_code, WPARAM w_param, LPARAM l_param) {
-    if (n_code == HC_ACTION && l_param && g_input) {
-        const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(l_param);
-        if ((info->flags & LLMHF_INJECTED) == 0) {
-            if (w_param == WM_LBUTTONDOWN) {
-                g_input->left_button_down_.store(true, std::memory_order_relaxed);
+void Input::raw_thread(std::promise<bool>& ready) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 
-                std::function<void()> callback;
-                {
-                    std::lock_guard<std::mutex> lock(g_input->callback_mutex_);
-                    callback = g_input->mouse_down_callback_;
-                }
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = wnd_proc;
+    wc.hInstance = inst;
+    wc.lpszClassName = L"ClickReplayRawInput";
+    RegisterClassExW(&wc); // ERROR_CLASS_ALREADY_EXISTS e' ok
 
-                if (callback) {
-                    callback();
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0,
+                                HWND_MESSAGE, nullptr, inst, nullptr);
+
+    RAWINPUTDEVICE rid{};
+    rid.usUsagePage = 0x01; // generic desktop
+    rid.usUsage     = 0x02; // mouse
+    rid.dwFlags     = RIDEV_INPUTSINK; // anche quando javaw.exe e' in foreground
+    rid.hwndTarget  = hwnd;
+
+    if (!hwnd || !RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+        if (hwnd) DestroyWindow(hwnd);
+        UnregisterClassW(wc.lpszClassName, inst);
+        ready.set_value(false);
+        return;
+    }
+
+    raw_thread_id_ = GetCurrentThreadId();
+    ready.set_value(true);
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    rid.dwFlags = RIDEV_REMOVE;
+    rid.hwndTarget = nullptr;
+    RegisterRawInputDevices(&rid, 1, sizeof(rid));
+    DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, inst);
+}
+
+LRESULT CALLBACK Input::wnd_proc(HWND hwnd, UINT msg, WPARAM w_param, LPARAM l_param) {
+    if (msg == WM_INPUT && g_input) {
+        alignas(8) BYTE buffer[64];
+        UINT size = sizeof(buffer);
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(l_param), RID_INPUT,
+                            buffer, &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1)) {
+            const auto* ri = reinterpret_cast<const RAWINPUT*>(buffer);
+            if (ri->header.dwType == RIM_TYPEMOUSE && ri->header.hDevice != nullptr) {
+                const USHORT f = ri->data.mouse.usButtonFlags;
+                // down before up: a fast report can contain both
+                if (f & RI_MOUSE_LEFT_BUTTON_DOWN) {
+                    g_input->left_button_down_.store(true, std::memory_order_relaxed);
+                    if (g_input->mouse_down_callback_) g_input->mouse_down_callback_();
                 }
-            } else if (w_param == WM_LBUTTONUP) {
-                g_input->left_button_down_.store(false, std::memory_order_relaxed);
+                if (f & RI_MOUSE_LEFT_BUTTON_UP) {
+                    g_input->left_button_down_.store(false, std::memory_order_relaxed);
+                    if (g_input->mouse_up_callback_) g_input->mouse_up_callback_();
+                }
+                if (f & RI_MOUSE_RIGHT_BUTTON_DOWN) {
+                    g_input->right_button_down_.store(true, std::memory_order_relaxed);
+                    if (g_input->right_mouse_down_callback_) g_input->right_mouse_down_callback_();
+                }
+                if (f & RI_MOUSE_RIGHT_BUTTON_UP) {
+                    g_input->right_button_down_.store(false, std::memory_order_relaxed);
+                    if (g_input->right_mouse_up_callback_) g_input->right_mouse_up_callback_();
+                }
             }
         }
     }
-
-    return CallNextHookEx(g_input ? g_input->mouse_hook_ : nullptr,
-                          n_code,
-                          w_param,
-                          l_param);
+    return DefWindowProcW(hwnd, msg, w_param, l_param); // obbligatorio per WM_INPUT (cleanup)
 }

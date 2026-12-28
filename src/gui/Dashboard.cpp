@@ -1,9 +1,3 @@
-// Copyright (c) 2026 Emi.
-//
-// This file is part of Click Replay GUI.
-// Licensed under the Click Replay GUI Non-Commercial Source License 1.0.
-// See LICENSE in the project root for the full license text.
-
 #include "Dashboard.h"
 
 #include "../AppState.h"
@@ -18,10 +12,8 @@
 #include <vector>
 
 namespace {
-void draw_stat_card(const char* title,
-                    const char* value,
-                    const char* subtitle,
-                    float width) {
+void draw_stat_card(const char* title, const char* value,
+                    const char* subtitle, float width) {
     ImGui::BeginChild(title, ImVec2(width, 100), true);
     ImGui::TextDisabled("%s", title);
     ImGui::Spacing();
@@ -32,18 +24,17 @@ void draw_stat_card(const char* title,
 
 const char* status_text(ReplayStatus status) {
     switch (status) {
-    case ReplayStatus::stopped: return "IDLE";
-    case ReplayStatus::disarmed: return "DISARMED";
-    case ReplayStatus::paused: return "PAUSED";
-    case ReplayStatus::active: return "ACTIVE";
-    case ReplayStatus::inventory_paused: return "INVENTORY PAUSED";
+    case ReplayStatus::stopped:          return "IDLE";
+    case ReplayStatus::disarmed:         return "DISARMED";
+    case ReplayStatus::paused:           return "PAUSED";
+    case ReplayStatus::active:           return "ACTIVE";
+    case ReplayStatus::inventory_paused: return "INV PAUSED";
     }
-
     return "UNKNOWN";
 }
 
-void draw_next_click(const ReplaySnapshot& replay) {
-    ImGui::BeginChild("NextClick", ImVec2(0, 150), true);
+void draw_next_click(const char* id, const ReplaySnapshot& replay) {
+    ImGui::BeginChild(id, ImVec2(0, 120), true);
     ImGui::TextDisabled("NEXT CLICK");
 
     if (replay.status != ReplayStatus::active || replay.next_click_ms <= 0) {
@@ -58,46 +49,42 @@ void draw_next_click(const ReplaySnapshot& replay) {
     const long long interval = std::max(1LL, replay.current_interval_ms);
     const float progress = 1.0f -
         static_cast<float>(replay.next_click_ms) / static_cast<float>(interval);
-
     ImGui::ProgressBar(std::clamp(progress, 0.0f, 1.0f), ImVec2(-1, 10), "");
     ImGui::EndChild();
 }
-}
 
-void draw_dashboard(AppState& app) {
-    const ReplaySnapshot replay = app.replay.snapshot();
+void draw_engine_section(AppState& app,
+                         const char* tab_label,
+                         ReplayEngine& engine,
+                         Dataset& dataset,
+                         Statistics& stats,
+                         bool is_right) {
+    const ReplaySnapshot replay = engine.snapshot();
     const bool running = replay.status != ReplayStatus::stopped;
-    const bool recording = app.recorder.snapshot().status == RecordingStatus::recording;
+    const bool recording = is_right
+        ? app.recorder_right.snapshot().status == RecordingStatus::recording
+        : app.recorder.snapshot().status == RecordingStatus::recording;
+
     const std::size_t total = replay.dataset_size;
 
-    ImGui::Text("Dashboard");
-    ImGui::SameLine();
-    ImGui::TextDisabled("/ live replay monitor");
-    ImGui::Separator();
-    ImGui::Spacing();
+    char clicks[64], speed[32], actual_cps[32];
+    std::snprintf(clicks,     sizeof(clicks),     "%zu / %zu", replay.current_index, total);
+    std::snprintf(speed,      sizeof(speed),      "%.2fx",     replay.speed);
+    std::snprintf(actual_cps, sizeof(actual_cps), "%.2f",      replay.actual_cps);
 
-    const char* status = status_text(replay.status);
-    char clicks[64];
-    char speed[32];
-    char actual_cps[32];
-
-    std::snprintf(clicks, sizeof(clicks), "%zu / %zu", replay.current_index, total);
-    std::snprintf(speed, sizeof(speed), "%.2fx", replay.speed);
-    std::snprintf(actual_cps, sizeof(actual_cps), "%.2f", replay.actual_cps);
-
-    draw_stat_card("STATUS", status, running ? "Replay engine running" : "Ready", 180);
+    draw_stat_card("STATUS",     status_text(replay.status), running ? "Engine running" : "Ready", 160);
     ImGui::SameLine();
-    draw_stat_card("CLICKS", clicks, "Dataset progress", 180);
+    draw_stat_card("CLICKS",     clicks,     "Dataset progress", 160);
     ImGui::SameLine();
-    draw_stat_card("SPEED", speed, "Playback speed", 180);
+    draw_stat_card("SPEED",      speed,      "Playback speed",   160);
     ImGui::SameLine();
-    draw_stat_card("ACTUAL CPS", actual_cps, "DOWN-to-DOWN", 180);
+    draw_stat_card("ACTUAL CPS", actual_cps, "DOWN-to-DOWN",     160);
 
     ImGui::Spacing();
-    draw_next_click(replay);
+    draw_next_click(is_right ? "NextClickR" : "NextClickL", replay);
     ImGui::Spacing();
 
-    ImGui::Text("Dataset CPS: %.2f", app.dataset.cps());
+    ImGui::Text("Dataset CPS: %.2f", dataset.cps());
     ImGui::SameLine();
     ImGui::Text(" | Target CPS: %.2f", replay.target_cps);
     ImGui::SameLine();
@@ -105,7 +92,6 @@ void draw_dashboard(AppState& app) {
 
     ImGui::Spacing();
     ImGui::TextDisabled("DATASET PROGRESS");
-
     const float progress = total == 0
         ? 0.0f
         : static_cast<float>(replay.current_index) / static_cast<float>(total);
@@ -113,43 +99,63 @@ void draw_dashboard(AppState& app) {
 
     ImGui::Spacing();
     ImGui::TextDisabled("ACTUAL DOWN-to-DOWN INTERVAL HISTORY");
-
-    const std::vector<float> intervals = app.statistics.interval_history();
+    const std::vector<float> intervals = stats.interval_history();
     if (intervals.empty()) {
         ImGui::TextDisabled("No data available.");
     } else {
         float max_value = 1.0f;
-        for (const float value : intervals) {
-            max_value = std::max(max_value, value);
-        }
-
-        ImGui::PlotLines("##interval", intervals.data(), static_cast<int>(intervals.size()),
-                         0, nullptr, 0.0f, max_value * 1.05f, ImVec2(-1, 150));
+        for (const float v : intervals) max_value = std::max(max_value, v);
+        ImGui::PlotLines(is_right ? "##interval_r" : "##interval_l",
+                         intervals.data(), static_cast<int>(intervals.size()),
+                         0, nullptr, 0.0f, max_value * 1.05f, ImVec2(-1, 120));
     }
 
     ImGui::Spacing();
-    const char* button_label = running ? "STOP REPLAY" : "START REPLAY";
-    if (recording) {
-        ImGui::BeginDisabled();
-    }
+    const char* btn_label = running
+        ? (is_right ? "STOP RMB REPLAY"  : "STOP LMB REPLAY")
+        : (is_right ? "START RMB REPLAY" : "START LMB REPLAY");
 
-    if (ImGui::Button(button_label, ImVec2(180, 42))) {
+    if (recording) ImGui::BeginDisabled();
+
+    if (ImGui::Button(btn_label, ImVec2(200, 42))) {
         if (running) {
-            app.replay.stop();
-        } else if (app.load_dataset()) {
-            app.replay.start(app.config);
+            engine.stop();
+        } else {
+            const bool loaded = is_right ? app.load_dataset_right() : app.load_dataset();
+            if (loaded) engine.start(app.config);
         }
     }
 
-    if (recording) {
-        ImGui::EndDisabled();
-    }
+    if (recording) ImGui::EndDisabled();
 
     ImGui::SameLine();
     if (recording) {
         ImGui::TextDisabled("Stop recording before starting replay.");
     } else {
-        ImGui::TextDisabled("Toggle: %s | Hold LEFT mouse button | Target: javaw.exe",
-                           app.config.toggle_hotkey_enabled ? Input::key_name(app.config.toggle_key) : "Disabled");
+        ImGui::TextDisabled("Toggle: %s | Hold %s | Target: javaw.exe",
+            app.config.toggle_hotkey_enabled ? Input::key_name(app.config.toggle_key) : "Disabled",
+            is_right ? "RIGHT mouse button" : "LEFT mouse button");
     }
 }
+} // namespace
+
+void draw_dashboard(AppState& app) {
+    ImGui::Text("Dashboard");
+    ImGui::SameLine();
+    ImGui::TextDisabled("/ live replay monitor");
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    if (ImGui::BeginTabBar("DashboardTabs")) {
+        if (ImGui::BeginTabItem("LMB")) {
+            draw_engine_section(app, "LMB", app.replay, app.dataset, app.statistics, false);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("RMB")) {
+            draw_engine_section(app, "RMB", app.replay_right, app.dataset_right, app.statistics_right, true);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+}
+

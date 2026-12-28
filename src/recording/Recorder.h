@@ -21,6 +21,9 @@ public:
     Recorder(Dataset& dataset, Input& input, Statistics& statistics);
     ~Recorder();
 
+    void set_dataset(Dataset& dataset) { dataset_ = &dataset; }
+    void set_right_click_mode(bool right_click);
+
     void start();
     void stop();
     RecordingSnapshot snapshot() const;
@@ -30,11 +33,13 @@ private:
     using TimePoint = Clock::time_point;
 
     void on_mouse_down();
+    void on_mouse_up();
     static long long elapsed_ms(TimePoint from, TimePoint to);
 
-    Dataset& dataset_;
+    Dataset* dataset_;
     Input& input_;
     Statistics& statistics_;
+    bool right_click_mode_ = false;
 
     mutable std::mutex mutex_;
     RecordingStatus status_ = RecordingStatus::stopped;
@@ -43,4 +48,7 @@ private:
     double cps_ = 0.0;
     TimePoint started_at_{};
     TimePoint last_click_at_{};
+    TimePoint current_down_at_{};
+    bool have_pending_hold_ = false;
 };
+

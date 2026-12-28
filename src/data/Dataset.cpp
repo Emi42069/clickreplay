@@ -21,6 +21,7 @@ bool Dataset::load_csv(const std::string& path, std::string& error) {
     }
 
     std::vector<long> intervals;
+    std::vector<long> holds;
     std::string line;
     bool first_line = true;
 
@@ -53,9 +54,26 @@ bool Dataset::load_csv(const std::string& path, std::string& error) {
 
         try {
             const long value = std::stol(fields[2]);
-            if (value > 0) {
-                intervals.push_back(value);
+            if (value <= 0) {
+                continue;
             }
+
+            // Column 4 (hold_ms) is optional for backward compatibility with
+            // 3-column datasets recorded before hold-duration capture existed.
+            long hold = 10;
+            if (fields.size() >= 4) {
+                try {
+                    const long hold_value = std::stol(fields[3]);
+                    if (hold_value > 0) {
+                        hold = hold_value;
+                    }
+                } catch (const std::exception&) {
+                    // Keep default hold for malformed column 4.
+                }
+            }
+
+            intervals.push_back(value);
+            holds.push_back(hold);
         } catch (const std::exception&) {
             // Ignore malformed rows, as the original loader did.
         }
@@ -69,6 +87,7 @@ bool Dataset::load_csv(const std::string& path, std::string& error) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         intervals_ = std::move(intervals);
+        hold_ms_ = std::move(holds);
         seed_ = 0;
     }
 
@@ -89,7 +108,12 @@ bool Dataset::save_csv(const std::string& path, std::string& error) const {
         return false;
     }
 
-    file << "index,timestamp_ms,interval_ms\n";
+    const std::vector<long> holds = [this] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return hold_ms_;
+    }();
+
+    file << "index,timestamp_ms,interval_ms,hold_ms\n";
 
     long long timestamp = 0;
     for (std::size_t i = 0; i < intervals.size(); ++i) {
@@ -97,7 +121,8 @@ bool Dataset::save_csv(const std::string& path, std::string& error) const {
             timestamp += intervals[i - 1];
         }
 
-        file << i << ',' << timestamp << ',' << intervals[i] << '\n';
+        const long hold = i < holds.size() ? holds[i] : 10;
+        file << i << ',' << timestamp << ',' << intervals[i] << ',' << hold << '\n';
     }
 
     if (!file) {
@@ -112,16 +137,18 @@ bool Dataset::save_csv(const std::string& path, std::string& error) const {
 void Dataset::clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     intervals_.clear();
+    hold_ms_.clear();
     seed_ = 0;
 }
 
-void Dataset::append_interval(long interval) {
+void Dataset::append_interval(long interval, long hold_ms) {
     if (interval <= 0) {
         return;
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
     intervals_.push_back(interval);
+    hold_ms_.push_back(hold_ms > 0 ? hold_ms : 10);
 }
 
 bool Dataset::empty() const {
@@ -139,6 +166,22 @@ long Dataset::interval(std::size_t index) const {
     return intervals_.at(index);
 }
 
+void Dataset::set_last_hold_ms(long hold_ms) {
+    if (hold_ms <= 0) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hold_ms_.empty()) {
+        hold_ms_.back() = hold_ms;
+    }
+}
+
+long Dataset::hold_ms(std::size_t index) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return index < hold_ms_.size() ? hold_ms_[index] : 10;
+}
+
 std::vector<long> Dataset::values() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return intervals_;
@@ -146,8 +189,26 @@ std::vector<long> Dataset::values() const {
 
 void Dataset::shuffle(std::uint32_t seed) {
     std::lock_guard<std::mutex> lock(mutex_);
+
+    std::vector<std::size_t> order(intervals_.size());
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+
     std::mt19937 generator(seed);
-    std::shuffle(intervals_.begin(), intervals_.end(), generator);
+    std::shuffle(order.begin(), order.end(), generator);
+
+    std::vector<long> new_intervals(intervals_.size());
+    std::vector<long> new_holds(intervals_.size(), 10);
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        new_intervals[i] = intervals_[order[i]];
+        if (order[i] < hold_ms_.size()) {
+            new_holds[i] = hold_ms_[order[i]];
+        }
+    }
+
+    intervals_ = std::move(new_intervals);
+    hold_ms_ = std::move(new_holds);
     seed_ = seed;
 }
 
@@ -171,3 +232,4 @@ double Dataset::cps() const {
         ? 1000.0 * static_cast<double>(intervals_.size() - 1) / total
         : 0.0;
 }
+

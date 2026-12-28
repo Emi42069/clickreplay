@@ -12,6 +12,18 @@
 #include <string>
 #include <vector>
 
+namespace {
+void draw_log_panel(Statistics& stats) {
+    if (ImGui::Button("Clear Logs")) stats.clear_logs();
+    ImGui::Spacing();
+    ImGui::BeginChild("LogView", ImVec2(0, 0), true, ImGuiWindowFlags_HorizontalScrollbar);
+    const std::vector<std::string> logs = stats.logs();
+    for (const std::string& line : logs) ImGui::TextUnformatted(line.c_str());
+    ImGui::SetScrollHereY(1.0f);
+    ImGui::EndChild();
+}
+}
+
 void draw_logs_page(AppState& app) {
     ImGui::Text("Logs");
     ImGui::SameLine();
@@ -19,19 +31,16 @@ void draw_logs_page(AppState& app) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (ImGui::Button("Clear Logs")) {
-        app.statistics.clear_logs();
+    if (ImGui::BeginTabBar("LogsTabs")) {
+        if (ImGui::BeginTabItem("LMB")) {
+            draw_log_panel(app.statistics);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("RMB")) {
+            draw_log_panel(app.statistics_right);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
-
-    ImGui::Spacing();
-    ImGui::BeginChild("LogView", ImVec2(0, 0), true,
-                      ImGuiWindowFlags_HorizontalScrollbar);
-
-    const std::vector<std::string> logs = app.statistics.logs();
-    for (const std::string& line : logs) {
-        ImGui::TextUnformatted(line.c_str());
-    }
-
-    ImGui::SetScrollHereY(1.0f);
-    ImGui::EndChild();
 }
+

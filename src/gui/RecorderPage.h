@@ -9,3 +9,4 @@
 class AppState;
 
 void draw_recorder_page(AppState& app);
+

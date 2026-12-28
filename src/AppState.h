@@ -1,9 +1,3 @@
-// Copyright (c) 2026 Emi.
-//
-// This file is part of Click Replay GUI.
-// Licensed under the Click Replay GUI Non-Commercial Source License 1.0.
-// See LICENSE in the project root for the full license text.
-
 #pragma once
 
 #include "data/Dataset.h"
@@ -31,17 +25,27 @@ public:
     AppState();
     ~AppState();
 
-    bool load_dataset();
-
     Dataset dataset;
+    Dataset dataset_right;
     Statistics statistics;
+    Statistics statistics_right;
     Input input;
     Platform platform;
     ReplayConfig config;
     RecordingConfig recording_config;
     ReplayEngine replay;
+    ReplayEngine replay_right;
     Recorder recorder;
+    Recorder recorder_right;
 
     std::string csv_path;
+    std::string csv_path_right;
+
+    void save_hotkeys();
+    std::string hotkey_status;
+    bool load_dataset();
+    bool load_dataset_right();
+
     Page page = Page::Dashboard;
 };
+

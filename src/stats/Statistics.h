@@ -44,3 +44,4 @@ private:
     double target_cps_ = 0.0;
     double actual_cps_ = 0.0;
 };
+

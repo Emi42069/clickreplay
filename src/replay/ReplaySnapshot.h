@@ -29,3 +29,4 @@ struct ReplaySnapshot {
     double actual_cps = 0.0;
     float speed = 1.0f;
 };
+

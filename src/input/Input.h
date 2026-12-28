@@ -12,8 +12,12 @@
 
 #include <atomic>
 #include <functional>
+#include <future>
 #include <mutex>
+#include <thread>
 
+// install_mouse_hook() starts a dedicated thread with asynchronous Raw Input
+// (WM_INPUT) instead of the synchronous WH_MOUSE_LL hook on every system mouse event.
 class Input {
 public:
     Input() = default;
@@ -27,15 +31,28 @@ public:
     bool key_just_pressed(int vk, bool& was_down) const;
 
     void set_mouse_down_callback(std::function<void()> callback);
+    void set_mouse_up_callback(std::function<void()> callback);
+
+    void set_right_mouse_down_callback(std::function<void()> callback);
+    void set_right_mouse_up_callback(std::function<void()> callback);
+
+    bool right_mouse_held() const;
 
     static const char* key_name(int vk);
 
 private:
-    static LRESULT CALLBACK mouse_proc(int n_code, WPARAM w_param, LPARAM l_param);
+    static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM w_param, LPARAM l_param);
+    void raw_thread(std::promise<bool>& ready);
 
     std::atomic<bool> left_button_down_{false};
-    HHOOK mouse_hook_ = nullptr;
+    std::atomic<bool> right_button_down_{false};
+
+    std::thread raw_thread_;
+    std::atomic<DWORD> raw_thread_id_{0};
 
     mutable std::mutex callback_mutex_;
     std::function<void()> mouse_down_callback_;
+    std::function<void()> mouse_up_callback_;
+    std::function<void()> right_mouse_down_callback_;
+    std::function<void()> right_mouse_up_callback_;
 };

@@ -21,3 +21,4 @@ struct RecordingSnapshot {
     long long last_interval_ms = 0;
     double cps = 0.0;
 };
+
