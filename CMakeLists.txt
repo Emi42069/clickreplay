@@ -81,6 +81,8 @@ target_include_directories(click_replay_gui PRIVATE
     ${imgui_SOURCE_DIR}/backends
 )
 
+target_link_libraries(click_replay_gui PRIVATE d3d11 dxgi d3dcompiler dwmapi comdlg32 nlohmann_json::nlohmann_json)
+
 
 if(MSVC)
     target_compile_options(click_replay_gui PRIVATE
